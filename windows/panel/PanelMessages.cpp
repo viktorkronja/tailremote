@@ -347,6 +347,18 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
         refresh();
         return 0;
     }
+    case passwordDone: {
+        std::unique_ptr<PopoverResult> result((PopoverResult *)b);
+        dialogs.pwBusy = false;
+        if (!window || !IsWindow(w) || !result)
+            return 0;
+        finishPopover(*result);
+        render();
+        refresh();
+        if (result->error.empty() && result->mode == PopoverMode::Subnets)
+            beginDiscovery();
+        return 0;
+    }
     case serviceDone: {
         serviceBusy = false;
         if (!window || !IsWindow(w))

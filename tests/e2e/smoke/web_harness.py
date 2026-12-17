@@ -258,6 +258,9 @@ class SmokeHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 post_gate.wait(timeout=5.0)
             self.mode_requests.append((path, body))
             disp_id = urllib.parse.unquote(path[len("/api/displays/"):-len("/mode")])
+            if self.race_hooks.get("mode_reject") and not disp_id.startswith("virt"):
+                self._send_json({"error": "This monitor does not support that resolution."}, 422)
+                return
             for disp in self.status_state.get("displays") or []:
                 if disp.get("id") == disp_id:
                     w = int(body.get("width") or disp["width"])
@@ -278,6 +281,13 @@ class SmokeHTTPHandler(http.server.SimpleHTTPRequestHandler):
                         payload["reconnectRequired"] = True
                     self._send_json(payload)
                     return
+        if path == "/api/displays":
+            self.mode_requests.append((path, body))
+            w, h = int(body.get("width") or 1920), int(body.get("height") or 1080)
+            created = {"id": "virt-1", "name": "Virtual Display", "isVirtual": True, "primary": False,
+                       "width": w, "height": h, "pixelWidth": w, "pixelHeight": h}
+            self._send_json(created)
+            return
         self._send_json({"ok": True})
 
     def do_DELETE(self) -> None:

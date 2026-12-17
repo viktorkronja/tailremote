@@ -1,6 +1,14 @@
 import { api } from './api.js';
-import { displayModeControls, getDisplayModeVersion, viewerMatchTarget, windowsDisplayModes } from './display-mode.js';
+import {
+  autoMatchEnabled,
+  displayModeControls,
+  getDisplayModeVersion,
+  setAutoMatchEnabled,
+  viewerMatchTarget,
+  windowsDisplayModes,
+} from './display-mode.js';
 import { t } from './i18n.js';
+import { KEY_COMBOS, immersiveKeyboardEnabled, setImmersiveKeyboardEnabled } from './keys.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -102,6 +110,7 @@ export function installPanels({
   onCodecChange,
   showToast,
   restoreStageFocus,
+  onImmersiveChange,
 }) {
   const content = $('panelContent');
   let activeTrigger = null;
@@ -352,12 +361,9 @@ export function installPanels({
 
     const showModes = !phoneViewer && hostSnapshot.displayModes !== false;
     let modeHost = null;
-    const renderModeControls = (hostData) => {
-      if (!modeHost || !showModes) return;
-      disposeModes();
-      modeHost.replaceChildren();
+    const makeModeChanged = () => {
       const generation = getSelectionGeneration();
-      const modeChanged = (updated, applied) => {
+      return (updated, applied) => {
         if (!isSelectionCurrent(generation) || getDisplay()?.id !== updated.id) return;
         const currentHost = getHost();
         if (currentHost?.displays) {
@@ -381,6 +387,12 @@ export function installPanels({
         const connState = getCurrent()?.pc?.connectionState;
         if (applied && (updated.reconnectRequired || !getCurrent()?.id || connState === 'failed' || connState === 'disconnected' || connState === 'closed')) return connect();
       };
+    };
+    const renderModeControls = (hostData) => {
+      if (!modeHost || !showModes) return;
+      disposeModes();
+      modeHost.replaceChildren();
+      const modeChanged = makeModeChanged();
       if (hostData.platform === 'windows') {
         disposeModes = windowsDisplayModes(modeHost, getDisplay(), modeChanged, () => getCurrent()?.id);
       } else {
@@ -418,6 +430,37 @@ export function installPanels({
             zoom.setViewMode(mode);
           },
         );
+      }
+      if (showModes && hostSnapshot.platform === 'windows') {
+        segmentedField(
+          controlsBox,
+          t('mode.autoMatch'),
+          [
+            ['off', t('panel.off')],
+            ['on', t('panel.on')],
+          ],
+          autoMatchEnabled() ? 'on' : 'off',
+          async (value) => {
+            setAutoMatchEnabled(value === 'on');
+            const current = getDisplay();
+            if (value !== 'on' || !current || current.isVirtual) return;
+            const { width, height } = viewerMatchTarget('windows');
+            if (current.pixelWidth === width && current.pixelHeight === height) return;
+            const modeChanged = makeModeChanged();
+            try {
+              const updated = await api('/api/displays/' + encodeURIComponent(current.id) + '/mode', 'POST', {
+                width,
+                height,
+                sessionID: getCurrent()?.id,
+              });
+              await modeChanged(updated, true);
+              if (listBox.isConnected) renderModeControls(getHost());
+            } catch (error) {
+              if (listBox.isConnected) showDisplayError(error.message);
+            }
+          },
+        );
+        controlsBox.append(el('p', t('mode.autoMatchDesc'), 'sub'));
       }
       if (showModes) {
         modeHost = el('div', null, 'modeHost');
@@ -516,6 +559,44 @@ export function installPanels({
     });
   }
 
+  const keysButton = $('keysButton');
+  if (keysButton) {
+    keysButton.hidden = touchViewer;
+    keysButton.onclick = () => {
+      if (!openPanel(t('toolbar.keysMenu'), keysButton, 'keys')) return;
+      if (document.fullscreenEnabled && navigator.keyboard?.lock) {
+        segmentedField(
+          content,
+          t('keys.immersive'),
+          [
+            ['off', t('panel.off')],
+            ['on', t('panel.on')],
+          ],
+          immersiveKeyboardEnabled() ? 'on' : 'off',
+          (value) => {
+            setImmersiveKeyboardEnabled(value === 'on');
+            onImmersiveChange?.();
+          },
+        );
+        content.append(el('p', t('keys.immersiveDesc'), 'sub'));
+      }
+      const grid = el('div', null, 'keyComboGrid');
+      const isWindowsHost = getHost()?.platform === 'windows';
+      for (const [label, codes] of KEY_COMBOS) {
+        if (codes === 'sas' && !isWindowsHost) continue;
+        const button = el('button', label);
+        button.type = 'button';
+        button.onclick = () => {
+          closePanel();
+          if (codes === 'sas') input?.sendSas?.();
+          else input?.keyChord?.(codes);
+        };
+        grid.append(button);
+      }
+      content.append(grid);
+    };
+  }
+
   $('qualityButton').onclick = () => {
     if (!openPanel(t('toolbar.stream'), $('qualityButton'))) return;
     const prefs = getPrefs();
@@ -551,15 +632,6 @@ export function installPanels({
         refreshHud();
       },
     );
-    if (getHost()?.platform === 'windows') {
-      const cadBtn = el('button', t('panel.sendCad'), 'panelActionBtn');
-      cadBtn.type = 'button';
-      cadBtn.onclick = () => {
-        input?.sendSas?.();
-        closePanel();
-      };
-      content.append(cadBtn);
-    }
     const details = el('details');
     const summary = el('summary', t('panel.advanced'));
     details.append(summary);

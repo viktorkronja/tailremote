@@ -1,6 +1,7 @@
 import { api } from './api.js';
-import { viewerMatchTarget } from './display-mode.js';
+import { autoMatchEnabled, viewerMatchTarget } from './display-mode.js';
 import { installDisplaySwitcher } from './display-switcher.js';
+import { immersiveKeyboardEnabled } from './keys.js';
 import { initLanguage, onLanguageChange, t } from './i18n.js';
 import { createZoom, createDesktopView } from './zoom.js';
 import { installInput } from './input.js';
@@ -254,12 +255,20 @@ function startViewer() {
     const prev = $('full').previousElementSibling;
     if (prev?.classList.contains('divider')) prev.hidden = hideFull;
   };
+  // Immersive keyboard: in full screen, lock every key (Win, Alt+Tab, Alt+F4, Ctrl+Esc…)
+  // so it reaches the remote PC. Holding Esc still exits full screen.
+  const applyKeyboardLock = () => {
+    if (!document.fullscreenElement) {
+      navigator.keyboard?.unlock?.();
+      return;
+    }
+    const keys = immersiveKeyboardEnabled() ? undefined : ['Escape'];
+    navigator.keyboard?.lock?.(keys).catch(() => {});
+  };
   document.addEventListener('fullscreenchange', () => {
-    const active = Boolean(document.fullscreenElement);
     syncFullscreenButton();
     refreshBadges();
-    if (active) navigator.keyboard?.lock?.(['Escape']).catch(() => {});
-    else navigator.keyboard?.unlock?.();
+    applyKeyboardLock();
   });
   const onViewportChange = () => {
     syncFullscreenButton();
@@ -363,7 +372,7 @@ function startViewer() {
     } catch (error) {
       if (!isSelectionCurrent(generation)) return;
       if (error.status === 401 || error.authRequired) {
-        showAuth();
+        showAuth('', error.code);
         return;
       }
       const isPrereq = error.message === t('conn.needScreenPerm') || error.message === t('conn.displayGone');
@@ -372,12 +381,31 @@ function startViewer() {
     }
   }
 
-  async function selectDisplay(next, push, generation = beginSelection(), matchViewer = true) {
+  // A selection that changes a monitor's resolution can shift the other monitors, which makes
+  // the host report a display change for the session being switched away from. The selection
+  // already ends in a fresh switch, so that report is ignored while one is in flight.
+  let selectionsInFlight = 0;
+  async function selectDisplay(...args) {
+    selectionsInFlight++;
+    try {
+      return await selectDisplayNow(...args);
+    } finally {
+      selectionsInFlight--;
+    }
+  }
+
+  async function selectDisplayNow(next, push, generation = beginSelection(), matchViewer = true) {
     if (!isSelectionCurrent(generation)) return;
     await viewerHzReady;
     if (!isSelectionCurrent(generation)) return;
-    if (next.isVirtual && matchViewer && !phoneViewer) {
-      const isWin = host.platform === 'windows';
+    const isWinHost = host.platform === 'windows';
+    const otherViewers = (host.sessions || []).some((s) => s?.id && s.id !== current?.id);
+    // Like Apollo's automatic display-device mode: switch a physical Windows monitor to the
+    // viewer's native resolution. The host reverts it once all sessions have ended.
+    const autoMatchPhysical =
+      isWinHost && !next.isVirtual && host.displayModes !== false && autoMatchEnabled() && !otherViewers;
+    if ((next.isVirtual || autoMatchPhysical) && matchViewer && !phoneViewer) {
+      const isWin = isWinHost;
       const target = viewerMatchTarget(host.platform);
       const curW = isWin ? (next.pixelWidth || next.width) : next.width;
       const curH = isWin ? (next.pixelHeight || next.height) : next.height;
@@ -386,7 +414,25 @@ function startViewer() {
         try {
           next = await api('/api/displays/' + encodeURIComponent(next.id) + '/mode', 'POST', target);
         } catch {
-          // Keep current virtual mode if the host cannot apply this geometry.
+          // The monitor can't show this resolution. When the connect was automatic (not a display
+          // the user picked), stream a virtual display at the viewer's size instead, like Apollo.
+          // The host removes a display it created this way once every viewer has disconnected.
+          const canUseVirtual =
+            autoMatchPhysical &&
+            !push &&
+            host.virtualDisplays !== false &&
+            host.virtualDisplayDriverInstalled &&
+            !host.virtualDisplayDriverDisabled;
+          if (canUseVirtual && isSelectionCurrent(generation)) {
+            try {
+              const existing = (host.displays || []).find((d) => d.isVirtual);
+              next = existing
+                ? await api('/api/displays/' + encodeURIComponent(existing.id) + '/mode', 'POST', target)
+                : await api('/api/displays', 'POST', { ...target, temporary: true });
+            } catch {
+              // Fall back to the physical monitor at its current resolution.
+            }
+          }
         }
       }
     }
@@ -469,7 +515,7 @@ function startViewer() {
 
   function createDisplayConfigHandler(session) {
     return async () => {
-      if (current !== session) return;
+      if (current !== session || selectionsInFlight) return;
       const gen = selectionGeneration;
       try {
         const status = await api('/api/status');
@@ -650,6 +696,7 @@ function startViewer() {
     onCodecChange: resetHevcAutoFallback,
     showToast: (msg, ms) => transfer.showToast(msg, ms),
     restoreStageFocus,
+    onImmersiveChange: applyKeyboardLock,
   });
   displaySwitcher = installDisplaySwitcher({
     toolbar,

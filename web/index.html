@@ -17,6 +17,7 @@
     <link rel="modulepreload" href="/display-switcher.js" />
     <link rel="modulepreload" href="/i18n.js" />
     <link rel="modulepreload" href="/input.js" />
+    <link rel="modulepreload" href="/keys.js" />
     <link rel="modulepreload" href="/input-sender.js" />
     <link rel="modulepreload" href="/mobile-ui.js" />
     <link rel="modulepreload" href="/panels.js" />
@@ -198,6 +199,13 @@
             <circle cx="5.25" cy="11.5" r="1.5" />
           </svg>
           <span class="btnLabel" data-i18n="toolbar.stream">Stream</span>
+        </button>
+        <button id="keysButton" aria-haspopup="dialog" aria-expanded="false" title="Keys &amp; shortcuts" data-i18n-title="toolbar.keysTitle">
+          <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="1.5" y="3.5" width="13" height="9" rx="1.5" />
+            <path d="M4.25 6.5h.5M7 6.5h.5M9.75 6.5h.5M11.75 6.5h.5M5 9.5h6" />
+          </svg>
+          <span class="btnLabel" data-i18n="toolbar.keysMenu">Keys</span>
         </button>
         <button id="sound" aria-pressed="true">
           <svg class="icon icon-off" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

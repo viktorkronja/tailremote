@@ -531,6 +531,22 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
     auto hostExe = fs::join(targetDir, L"TailRemote.exe");
     tv::ensureFirewallRules(hostExe);
 
+    // Install the Virtual Display Driver in the background (download + pnputil can take a while and
+    // must never block or fail setup). No virtual monitor is added until a viewer needs one.
+    {
+        std::wstring cmd = L"\"" + hostExe + L"\" --ensure-vdd";
+        STARTUPINFOW si{sizeof si};
+        PROCESS_INFORMATION pi{};
+        if (CreateProcessW(hostExe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                           CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB, nullptr,
+                           targetDir.c_str(), &si, &pi) ||
+            CreateProcessW(hostExe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                           CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, targetDir.c_str(), &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
+
     // Start Menu shortcut (always) + optional Desktop shortcut & system PATH
     createStartMenuShortcut(hostExe);
     if (desktopShortcut) createDesktopShortcut(hostExe);

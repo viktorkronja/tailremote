@@ -1,6 +1,8 @@
 #include <windows.h>
 #include <powrprof.h>
 #include <wtsapi32.h>
+#include "AccessPassword.h"
+#include "LanDiscovery.h"
 #include "Json.h"
 #include "I18n.h"
 #include "SettingsStore.h"
@@ -130,6 +132,29 @@ bool saveSettings(JsonVal settings, std::string* err) {
             return false;
         }
         markLoginItemConfigured();
+    }
+    // Changing, removing or tightening an existing password needs the current one, so
+    // someone at an unlocked PC can't quietly turn protection off.
+    auto pw = settings["accessPassword"];
+    auto always = settings["accessPasswordAlways"];
+    if ((pw.isString() || always.isBool()) && access::enabled()) {
+        int retryAfter = 0;
+        auto current = settings["currentPassword"];
+        auto result = current.isString() ? access::verify("local-panel", current.str(), retryAfter)
+                                         : access::VerifyResult::Wrong;
+        if (result == access::VerifyResult::RateLimited) {
+            if (err) *err = "Too many failed attempts. Try again in a minute.";
+            return false;
+        }
+        if (result != access::VerifyResult::Ok) {
+            if (err) *err = "The current password is incorrect.";
+            return false;
+        }
+    }
+    if (pw.isString() && !access::setPassword(pw.str(), err)) return false;
+    if (always.isBool() && !access::setAlwaysRequired(always.boolean(), err)) return false;
+    if (auto subnets = settings["lanSubnets"]; subnets.isString()) {
+        if (!lan::saveSubnets(subnets.str(), err)) return false;
     }
     auto skippedVal = settings["skippedUpdateVersion"];
     if (skippedVal.isString()) {

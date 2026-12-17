@@ -439,7 +439,8 @@ void connectPeer(size_t i) {
         armCooldown(600);
         return;
     }
-    auto url = L"https://" + peers[i].dns + L":7443";
+    // Tailscale peers use https://<name>:7443; LAN-subnet peers carry their own http://ip:port/ URL.
+    auto url = peers[i].url.rfind(L"http://", 0) == 0 ? peers[i].url : L"https://" + peers[i].dns + L":7443";
     if (openUrl(url, /*appMode=*/true)) {
         armCooldown(3000);
     } else {
@@ -613,6 +614,33 @@ void activate(int id) {
         auto doc = tv::MutJsonDoc::object();
         doc.root().set("rotateToken", true);
         sendDirectAction(doc.dump());
+        return;
+    }
+    case RequirePassword: {
+        if (!model.passwordRequired) {
+            openPasswordPopover(PopoverMode::Set, RequirePassword);
+            return;
+        }
+        std::vector<PopupMenuItem> items{
+            {4001, T(tv::i18n::Key::PasswordChangeMenu), false, false},
+            {4003, T(tv::i18n::Key::PasswordAlwaysMenu), model.passwordAlways, false},
+            {0, L"", false, false},
+            {4002, T(tv::i18n::Key::PasswordRemoveMenu), false, false},
+        };
+        RECT r = controlScreenRect(RequirePassword);
+        UINT choice = showPopupMenu(window, r.left, r.top - px(108), items);
+        if (!window || !IsWindow(window))
+            return;
+        if (choice == 4001)
+            openPasswordPopover(PopoverMode::Change, RequirePassword);
+        else if (choice == 4003)
+            openPasswordPopover(PopoverMode::Always, RequirePassword);
+        else if (choice == 4002)
+            openPasswordPopover(PopoverMode::Remove, RequirePassword);
+        return;
+    }
+    case DirSubnetsPill: {
+        openPasswordPopover(PopoverMode::Subnets, DirSubnetsPill);
         return;
     }
     case Login: {

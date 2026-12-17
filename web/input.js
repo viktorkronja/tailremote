@@ -659,6 +659,21 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
         });
       } else enqueue(combo);
     },
+    // Presses every code in order, then releases them in reverse (e.g. Win+Shift+S).
+    keyChord(codes) {
+      if (!Array.isArray(codes) || !codes.length) return;
+      const consumed = consumeLatched();
+      enqueue(() => {
+        const pressed = [];
+        for (const code of codes) {
+          if (wireHeld.has(code)) continue;
+          if (emitKey('down', code, 0) === false) break;
+          pressed.push(code);
+        }
+        for (const code of pressed.reverse()) emitKey('up', code, 0);
+        if (consumed.length) releaseLatchedCodes(consumed, emitKey);
+      });
+    },
     toggleModifier,
     clearLatched,
     hasModifier: (code) => latched.has(code),

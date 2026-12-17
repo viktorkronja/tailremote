@@ -313,6 +313,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
                 LocalFree(wargv);
                 return tv::vdd::runInstallVdd(vargs);
             }
+            if (wargc >= 2 && std::wstring_view(wargv[1]) == L"--ensure-vdd") {
+                // Run by setup (elevated, detached): installs the Virtual Display Driver with no
+                // virtual monitor attached, so viewers can fall back to one without a UAC prompt.
+                LocalFree(wargv);
+                if (tv::vdd::isDriverInstalled()) return 0;
+                return tv::vdd::downloadAndInstallDriverSilent(1920, 1080, false).ok ? 0 : 1;
+            }
             LocalFree(wargv);
         }
     }

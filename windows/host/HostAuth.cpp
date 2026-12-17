@@ -1,5 +1,6 @@
 #include <winsock2.h>
 #include "HostInternal.h"
+#include "AccessPassword.h"
 #include "WinFs.h"
 #include <iphlpapi.h>
 #include <tlhelp32.h>
@@ -98,6 +99,21 @@ void clearAuthFailuresLocked(AuthFailures& authFailures, const std::string& peer
 }
 bool originMatches(const std::string& actual, const std::string& expected) {
     return !actual.empty() && toLowerCopy(actual) == toLowerCopy(expected);
+}
+void replyPasswordRequired(Res& res, std::string_view msg, int status, int retryAfter = 0) {
+    if (retryAfter > 0) res.set_header("Retry-After", std::to_string(retryAfter));
+    auto doc = MutJsonDoc::object();
+    doc.root().set("error", msg).set("authRequired", true).set("code", "password-required");
+    reply(res, doc, status);
+}
+// Returns true (and replies 401) when this PC requires a password the request has not supplied.
+// Peer discovery and Wake-on-LAN relays stay open so other TailRemote devices keep working.
+bool passwordBlocks(const Req& r, Res& res) {
+    if (!r.path.starts_with("/api/")) return false;
+    if (r.path == "/api/device" || r.path == "/api/wake" || r.path == "/api/password") return false;
+    if (!access::enabled() || access::cookieHeaderValid(r.get_header_value("Cookie"))) return false;
+    replyPasswordRequired(res, "This PC requires a password.", 401);
+    return true;
 }
 std::string makeDirectCookie(const std::string& token, bool secure) {
     std::string c = "tr_direct=" + token + "; HttpOnly; SameSite=Lax; Path=/";
@@ -266,6 +282,9 @@ void registerTailnetAuth(http::Server& server, const bool& test, const int& port
         if (!checkBodyLimit(r, res)) {
             return http::Server::HandlerResponse::Handled;
         }
+        if (!hostLocal && passwordBlocks(r, res)) {
+            return http::Server::HandlerResponse::Handled;
+        }
         return http::Server::HandlerResponse::Unhandled;
     });
 }
@@ -358,6 +377,10 @@ void registerDirectAuth(http::Server& srv, std::mutex& mutex, const DirectConfig
             return http::Server::HandlerResponse::Unhandled;
         }
 
+        // Lets TailRemote PCs on other subnets find this one (name and device type only).
+        if (r.path == "/api/device" && (r.method == "GET" || r.method == "HEAD")) {
+            return http::Server::HandlerResponse::Unhandled;
+        }
         if (r.path == "/api/direct" || r.path == "/api/settings" || r.path == "/api/peers") {
             replyError(res, "Local access required.", 403);
             return http::Server::HandlerResponse::Handled;
@@ -405,6 +428,9 @@ void registerDirectAuth(http::Server& srv, std::mutex& mutex, const DirectConfig
                     return http::Server::HandlerResponse::Handled;
                 }
             }
+            if (passwordBlocks(r, res)) {
+                return http::Server::HandlerResponse::Handled;
+            }
         }
         return http::Server::HandlerResponse::Unhandled;
     });
@@ -440,6 +466,39 @@ void registerDirectAuth(http::Server& srv, std::mutex& mutex, const DirectConfig
             return;
         }
         res.set_header("Set-Cookie", makeDirectCookie(matchedToken, false));
+        auto okDoc = MutJsonDoc::object();
+        okDoc.root().set("ok", true);
+        reply(res, okDoc, 200);
+    });
+}
+
+bool passwordSatisfied(const Req& r) {
+    return !access::enabled() || access::cookieHeaderValid(r.get_header_value("Cookie"));
+}
+
+void registerPasswordRoute(http::Server& srv, bool isDirect) {
+    srv.Post("/api/password", [isDirect](const Req& r, Res& res) {
+        auto bodyDoc = JsonDoc::parse(r.body);
+        auto body = bodyDoc.root();
+        if (!body.isObject() || !body["password"].isString()) {
+            replyPasswordRequired(res, "Enter the password to connect.", 400);
+            return;
+        }
+        const std::string peer = isDirect ? directPeerIP(r) : peerIP(r);
+        int retryAfter = 0;
+        switch (access::verify(peer.empty() ? std::string("unknown") : peer, body.str("password"), retryAfter)) {
+        case access::VerifyResult::RateLimited:
+            replyPasswordRequired(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
+            return;
+        case access::VerifyResult::Wrong:
+            replyPasswordRequired(res, "Incorrect password.", 401);
+            return;
+        case access::VerifyResult::Ok:
+            res.set_header("Set-Cookie", access::makeSetCookie(!isDirect));
+            break;
+        case access::VerifyResult::Disabled:
+            break;
+        }
         auto okDoc = MutJsonDoc::object();
         okDoc.root().set("ok", true);
         reply(res, okDoc, 200);

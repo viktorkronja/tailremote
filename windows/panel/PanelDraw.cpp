@@ -59,6 +59,12 @@ static void drawControl(int id) {
         COLORREF fill = pressed ? tint : hot ? btnHover : segTrack;
         fillRoundRect(0.0f, pxf(0.5f), pillW, pillH, pillH * 0.5f, fill, line, hot ? 0.9f : 0.0f, 1.0f);
         drawText(text, tf, 0.0f, 0.0f, pillW, float(bh), hot ? ink : muted, DWRITE_TEXT_ALIGNMENT_CENTER);
+    } else if (id == DirSubnetsPill) {
+        auto text = controls[DirSubnetsPill].text;
+        float pillH = float(bh) - pxf(1.0f);
+        COLORREF fill = pressed ? tint : hot ? btnHover : segTrack;
+        fillRoundRect(0.0f, pxf(0.5f), float(bw), pillH, pillH * 0.5f, fill, line, hot ? 0.9f : 0.0f, 1.0f);
+        drawText(text, fmtSmall.Get(), 0.0f, 0.0f, float(bw), float(bh), hot ? ink : muted, DWRITE_TEXT_ALIGNMENT_CENTER);
     } else if (id == DirAddrCombo) {
         COLORREF fill = !enabled ? bg : pressed ? tint : hot ? btnHover : (darkMode ? RGB(42, 46, 54) : card);
         COLORREF edge = !enabled ? line : hot ? muted : line;
@@ -178,8 +184,8 @@ static void drawControl(int id) {
             auto *tf = fmtMono ? fmtMono.Get() : fmtSmall.Get();
             drawText(controls[FooterVersion].text, tf, pxf(6.0f), 0.0f, float(bw) - pxf(12.0f), float(bh), hot ? ink : muted);
         }
-    } else if (id == Login || id == RemoteUnlock) {
-        bool checked = id == Login ? model.login : model.remoteUnlock;
+    } else if (id == Login || id == RemoteUnlock || id == RequirePassword) {
+        bool checked = id == Login ? model.login : id == RemoteUnlock ? model.remoteUnlock : model.passwordRequired;
         float cbSize = pxf(15.0f);
         float cbY = (float(bh) - cbSize) * 0.5f;
         drawCheckbox(pxf(2.0f), cbY, cbSize, checked, hot, enabled);
@@ -558,7 +564,7 @@ void paint() {
         rt->PushAxisAlignedClip(D2D1::RectF(0, float(px(82)-scrollY), float(client.right),
                                             pxf(82 + cardH)-scrollY), D2D1_ANTIALIAS_MODE_ALIASED);
         for (int id : {HostLabel, HintLabel, Copy, QR, TsOpenConsole, TsCopyAiBtn, DirectTitle, DirToggle,
-                       DirectSubtitle, DirCopyAiBtn, DirPortPill, DirAddrCombo, NoInterface, DirCopyBtn, DirResetBtn,
+                       DirectSubtitle, DirCopyAiBtn, DirPortPill, DirSubnetsPill, DirAddrCombo, NoInterface, DirCopyBtn, DirResetBtn,
                        DirQrBtn})
             drawControl(id);
         rt->PopAxisAlignedClip();
@@ -601,7 +607,7 @@ void paint() {
 
         fillRoundRect(pxf(float((width - 178) / 2 + 2) + 88 * tabAnim), pxf(13), pxf(86), pxf(22), pxf(6),
                       segSelected, line, highContrast ? 1.f : darkMode ? .85f : .45f);
-        for (int id : {StatusLabel, TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, FooterVersion, RemoteUnlock, Login})
+        for (int id : {StatusLabel, TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, FooterVersion, RequirePassword, RemoteUnlock, Login})
             drawControl(id);
         if (rt->EndDraw() == D2DERR_RECREATE_TARGET) {
             discardPanelTarget();

@@ -122,12 +122,14 @@ if(MSVC)
 endif()
 
 add_library(host STATIC
+  host/AccessPassword.cpp
   host/DisplayModes.cpp
   host/transfer/DropTargetProbe.cpp
   host/Host.cpp
   host/HostAuth.cpp
   host/HostRoutes.cpp
   host/HostSessionRoutes.cpp
+  host/LanDiscovery.cpp
   host/TailHTTP.cpp
   host/Tailnet.cpp
   host/SettingsStore.cpp

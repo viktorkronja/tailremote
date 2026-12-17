@@ -230,6 +230,12 @@ void layout() {
     const int dirErrShift = model.directError.empty() ? 0 : 42;
     putScrollable(DirectTitle, 36, cardTop + 14, dirTitleDip, 21);
     putScrollable(DirPortPill, 36 + dirTitleDip + 6, cardTop + 14, 58, 20);
+    {
+        float scaleF = float(dpi * textScale) / 9600.0f;
+        int subnetsW = std::clamp(
+            int(std::ceil(measureTextWidth(controls[DirSubnetsPill].text, fmtSmall.Get()) / scaleF)) + 16, 48, 120);
+        putScrollable(DirSubnetsPill, 36 + dirTitleDip + 6 + 58 + 4, cardTop + 14, subnetsW, 20);
+    }
     putScrollable(DirToggle, width - 36 - 38, cardTop + 22, 38, 22);
     putScrollable(DirectSubtitle, 36, cardTop + 37, width - 122, 18);
     {
@@ -252,19 +258,23 @@ void layout() {
     int loginW = std::clamp(int(std::ceil(measureTextWidth(controls[Login].text, fmtRegular.Get()) / scaleF)) + 23, 68, 150);
     int unlockW =
         std::clamp(int(std::ceil(measureTextWidth(controls[RemoteUnlock].text, fmtRegular.Get()) / scaleF)) + 23, 68, 150);
+    int pwW =
+        std::clamp(int(std::ceil(measureTextWidth(controls[RequirePassword].text, fmtRegular.Get()) / scaleF)) + 23, 68, 160);
     int gap = 16;
     int loginX = width - 20 - loginW;
     int unlockX = loginX - gap - unlockW;
+    int pwX = unlockX - gap - pwW;
     const bool footerIconMode = dialogs.updateApplyBusy || model.updateState != "idle";
     int verW = footerIconMode
         ? 26
         : std::clamp(int(std::ceil(measureTextWidth(controls[FooterVersion].text, fmtMono ? fmtMono.Get() : fmtSmall.Get()) / scaleF)) + 16,
-                     48, std::max(48, unlockX - 32));
+                     48, std::max(48, pwX - 32));
     put(FooterVersion, 20, height - 35, verW, 24);
+    put(RequirePassword, pwX, height - 35, pwW, 24);
     put(RemoteUnlock, unlockX, height - 35, unlockW, 24);
     put(Login, loginX, height - 35, loginW, 24);
 
-    for (int id : {RemoteUnlock, DirPortPill, DirResetBtn, FooterVersion}) {
+    for (int id : {RequirePassword, RemoteUnlock, DirPortPill, DirSubnetsPill, DirResetBtn, FooterVersion}) {
         TOOLINFOW tool{sizeof tool};
         tool.hwnd = window;
         tool.uId = id;
@@ -303,6 +313,7 @@ struct RenderCache {
     std::wstring footerTooltip;
     bool login = false;
     bool remoteUnlock = false;
+    bool passwordRequired = false;
     bool fastPoll = false;
     size_t peerCount = 0;
     bool tsAiCopied = false;
@@ -341,11 +352,14 @@ void render(bool forceLayout) {
         set(SectionLabel, T(tv::i18n::Key::SectionShareThisPc));
         set(TsOpenConsole, T(tv::i18n::Key::TailscaleOpenConsole));
         set(PeersTitle, T(tv::i18n::Key::SectionMyDevices));
+        set(RequirePassword, T(tv::i18n::Key::RequirePasswordLabel));
         set(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockLabel));
         set(Login, T(tv::i18n::Key::LaunchAtLoginLabel));
         set(NoInterface, T(tv::i18n::Key::DirectStatusNoInterface));
         updateTooltipText(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockTooltip));
+        updateTooltipText(RequirePassword, T(tv::i18n::Key::RequirePasswordTooltip));
         updateTooltipText(DirPortPill, T(tv::i18n::Key::DirectPortTooltip));
+        updateTooltipText(DirSubnetsPill, T(tv::i18n::Key::SubnetsTooltip));
         updateTooltipText(DirResetBtn, T(tv::i18n::Key::DirectRotateTooltip));
         needLayout = true;
     }
@@ -421,6 +435,21 @@ void render(bool forceLayout) {
     const bool hasDirectErr = !model.directError.empty();
     set(DirectTitle, T(tv::i18n::Key::DirectCardTitle));
     set(DirPortPill, L":" + std::to_wstring(model.directPort));
+    {
+        size_t count = 0;
+        for (size_t pos = 0; pos < model.lanSubnets.size();) {
+            size_t next = model.lanSubnets.find(L',', pos);
+            if (next == std::wstring::npos) next = model.lanSubnets.size();
+            if (model.lanSubnets.find_first_not_of(L' ', pos) < next) ++count;
+            pos = next + 1;
+        }
+        std::wstring label = T(tv::i18n::Key::SubnetsPill);
+        if (count) label += L" · " + std::to_wstring(count);
+        if (controls[DirSubnetsPill].text != label) {
+            set(DirSubnetsPill, label);
+            needLayout = true;
+        }
+    }
     std::wstring sub = hasDirectErr        ? T(tv::i18n::Key::AiDirectFailed)
                      : model.directEnabled ? T(tv::i18n::Key::DirectSubtitleActive)
                                            : T(tv::i18n::Key::DirectSubtitleInactive);
@@ -459,6 +488,7 @@ void render(bool forceLayout) {
     showIfChanged(DirToggle, showDirect);
     showIfChanged(DirCopyAiBtn, showDirect && hasDirectErr);
     showIfChanged(DirPortPill, showDirect);
+    showIfChanged(DirSubnetsPill, showDirect);
     showIfChanged(DirAddrCombo, showExpanded && !model.directAddresses.empty());
     showIfChanged(NoInterface, showExpanded && model.directAddresses.empty());
     showIfChanged(DirCopyBtn, showExpanded);
@@ -468,6 +498,7 @@ void render(bool forceLayout) {
     enableIfChanged(DirToggle, model.reachable);
     enableIfChanged(DirCopyAiBtn, showDirect && hasDirectErr);
     enableIfChanged(DirPortPill, model.reachable);
+    enableIfChanged(DirSubnetsPill, model.reachable && !dialogs.pwBusy);
     enableIfChanged(DirCopyBtn, showExpanded && !share.empty());
     enableIfChanged(DirResetBtn, showExpanded && model.reachable);
     enableIfChanged(DirQrBtn, showExpanded && directQr.has_value());
@@ -561,6 +592,11 @@ void render(bool forceLayout) {
 
     enableIfChanged(Login, model.reachable && !settingsBusy);
     enableIfChanged(RemoteUnlock, !serviceBusy);
+    enableIfChanged(RequirePassword, model.reachable && !dialogs.pwBusy);
+    if (!c.initialized || model.passwordRequired != c.passwordRequired) {
+        c.passwordRequired = model.passwordRequired;
+        invalidateControl(RequirePassword);
+    }
     if (!c.initialized || model.login != c.login) {
         c.login = model.login;
         invalidateControl(Login);

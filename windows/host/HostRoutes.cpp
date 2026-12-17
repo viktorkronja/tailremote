@@ -1,5 +1,7 @@
 #include "HostInternal.h"
 #include "DisplayModes.h"
+#include "AccessPassword.h"
+#include "LanDiscovery.h"
 #include "Service.h"
 #include "VirtualDisplay.h"
 #include "WakeOnLAN.h"
@@ -235,10 +237,17 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                .set("networkError", net.error)
                .set("launchAtLogin", launchAtLogin())
                .set("remoteUnlock", serviceInstalled())
+               .set("passwordRequired", access::enabled())
+               .set("passwordAlways", access::alwaysRequired())
                .set("displayModes", physicalModes)
                .set("virtualDisplays", physicalModes)
                .set("virtualDisplayDriverInstalled", vddState != vdd::DriverState::NotInstalled)
                .set("virtualDisplayDriverDisabled", vddState == vdd::DriverState::Disabled);
+        if (hostLocal) {
+            std::string subnets;
+            for (const auto& item : lan::savedSubnets()) subnets += (subnets.empty() ? "" : ", ") + item;
+            payload.set("lanSubnets", subnets);
+        }
         auto sessArr = payload.addArr("sessions");
         for (const auto& [sid, active] : sessions) {
             auto d = active.session->diagnostics();
@@ -562,6 +571,21 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         if (!dim("width", 1920, reqW) || !dim("height", 1080, reqH))
             return replyError(res, "Invalid display dimensions", 400);
         bool hiDPI = body.boolean("hiDPI", false);
+        // "temporary": created automatically because a physical monitor couldn't match the viewer.
+        // It's removed once all sessions end, unless a virtual display was already there.
+        const auto existing = available();
+        const bool hadVirtual = std::any_of(existing.begin(), existing.end(),
+                                            [](const auto& item){ return vdd::isVirtualOutput(item.name); });
+        const bool temporary = body.boolean("temporary", false) && !hadVirtual;
+        auto markCreated = [&] {
+            if (temporary) {
+                temporaryVirtualDisplay = true;
+                restorePending = true;
+                idleSince.reset();
+            } else if (!body.boolean("temporary", false)) {
+                temporaryVirtualDisplay = false;
+            }
+        };
         if (!vdd::isDriverInstalled()) {
             if (vdd::isProcessElevated()) {
                 int pxW = std::clamp(reqW * (hiDPI ? 2 : 1), 640, 5120) & ~1;
@@ -575,6 +599,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                 if (d != list.end() &&
                     (d->bounds.right - d->bounds.left) == pxW &&
                     (d->bounds.bottom - d->bounds.top) == pxH) {
+                    markCreated();
                     auto outDoc = MutJsonDoc::object();
                     modes::writeRow(outDoc.root(), *d);
                     return reply(res, outDoc);
@@ -593,6 +618,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         auto list = available();
         auto d = std::find_if(list.begin(), list.end(), [](const auto& item){ return vdd::isVirtualOutput(item.name); });
         if (d == list.end()) return replyError(res, "The virtual display is unavailable.", 500);
+        markCreated();
         auto outDoc = MutJsonDoc::object();
         modes::writeRow(outDoc.root(), *d);
         reply(res, outDoc);
@@ -609,6 +635,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         std::string err;
         if (!vdd::removeVirtualDisplay(err))
             return replyError(res, err.empty() ? "Could not remove virtual display." : err, 500);
+        temporaryVirtualDisplay = false;
         std::vector<std::shared_ptr<Session>> ended;
         {
             std::lock_guard lock(mutex);
@@ -625,6 +652,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         replyEmpty(res);
         // Dropping `ended` outside `mutex` tears down WebRTC sessions targeting the removed display.
     });
+    registerPasswordRoute(srv, isDirect);
     srv.Get("/api/displays/{id}/modes",displayModeRoute);
     srv.Post("/api/displays/{id}/mode",displayModeRoute);
     registerSessionRoutes(srv, isDirect, test, local, available, mutex, net, rtc, transfer,
@@ -645,6 +673,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
             bool bootstrapped = (sc != res.headers.end() && sc->second.find("Max-Age=0") == std::string::npos);
             allowInline = bootstrapped || isDirectCookieValid(r, tok);
         }
+        // Never inline host status for a viewer that still has to enter this PC's password.
+        if (allowInline && !(!isDirect && local(r)) && !passwordSatisfied(r)) allowInline = false;
         if (allowInline && r.method == "GET") {
             std::string html = readSmallFile(fs::join(web, L"index.html"));
             auto pos = html.find("<script");

@@ -441,6 +441,8 @@ def main() -> int:
                 }
             ]
             mode_requests.clear()
+            # Exercise the manual Match flow with native-resolution auto-match turned off.
+            cdp.evaluate("localStorage.setItem('tailremote.autoMatch', '0')", session_id)
             load_display_and_open_panel("win-1")
             win_before = read_match_state()
             if win_before != {"label": "Match my screen (2560 × 1600)", "disabled": False, "dotHidden": False}:
@@ -456,6 +458,69 @@ def main() -> int:
                 raise RuntimeError(f"Unexpected Windows mode POST payload: {mode_requests[-1]!r}")
             if not cdp.evaluate("document.getElementById('displayMismatchDot').hidden === true", session_id):
                 raise RuntimeError("Windows #displayMismatchDot stayed visible after matching 2560x1600")
+
+            # 2b) Native-resolution auto-match (default on): connecting matches the physical monitor
+            # A distinct name lets load_display_and_open_panel wait for the reload to finish.
+            status_state["displays"][0].update(
+                {"name": "Win Native", "width": 2560, "height": 1664, "pixelWidth": 2560, "pixelHeight": 1664}
+            )
+            mode_requests.clear()
+            cdp.evaluate("localStorage.removeItem('tailremote.autoMatch')", session_id)
+            load_display_and_open_panel("win-1")
+            wait_until(
+                lambda: len(mode_requests) >= 1,
+                lambda: f"Timed out waiting for automatic native-resolution POST: {match_diag()!r}",
+            )
+            auto_path, auto_body = mode_requests[0]
+            if auto_path != "/api/displays/win-1/mode" or auto_body.get("width") != 2560 or auto_body.get("height") != 1600:
+                raise RuntimeError(f"Unexpected automatic mode POST payload: {mode_requests[0]!r}")
+            auto_state = read_match_state()
+            if auto_state != {"label": "Matched (2560 × 1600)", "disabled": True, "dotHidden": True}:
+                raise RuntimeError(f"Auto-matched Windows display not reported as matched: {auto_state!r}")
+
+            # 2d) The monitor can't show the viewer's resolution: an automatic connect falls back to a
+            # temporary virtual display at the viewer's size (only when the driver is installed).
+            status_state["displays"][0].update(
+                {"name": "Win Small", "width": 1920, "height": 1080, "pixelWidth": 1920, "pixelHeight": 1080}
+            )
+            status_state["virtualDisplayDriverInstalled"] = True
+            race_hooks["mode_reject"] = True
+            mode_requests.clear()
+            cdp.evaluate("history.replaceState(null, '', '/display/win-1'); document.getElementById('reconnect').click()", session_id)
+            wait_until(
+                lambda: any(p == "/api/displays" for p, _ in mode_requests),
+                lambda: f"Timed out waiting for virtual-display fallback: {mode_requests!r}",
+            )
+            virt_body = next(b for p, b in mode_requests if p == "/api/displays")
+            if virt_body != {"width": 2560, "height": 1600, "hiDPI": False, "temporary": True}:
+                raise RuntimeError(f"Unexpected virtual-display fallback payload: {virt_body!r}")
+            wait_until(
+                lambda: cdp.evaluate("location.pathname", session_id) == "/display/virt-1",
+                lambda: f"Fallback virtual display not selected: {cdp.evaluate('location.pathname', session_id)!r}",
+            )
+            race_hooks["mode_reject"] = False
+            with diag.lock:  # the refused mode change is the point of this scenario
+                diag.http_errors[:] = [e for e in diag.http_errors if not (e.startswith("HTTP 422") and "/api/displays/win-1/mode" in e)]
+            status_state["virtualDisplayDriverInstalled"] = False
+            status_state["displays"][0]["name"] = "Win Native"
+            cdp.evaluate("history.replaceState(null, '', '/display/win-1'); localStorage.setItem('tailremote.lastDisplay', 'win-1')", session_id)
+            load_display_and_open_panel("win-1")
+
+            # 2c) Keys menu lists key combinations, including Ctrl+Alt+Del for Windows hosts
+            cdp.evaluate("document.getElementById('keysButton').click()", session_id)
+            wait_until(
+                lambda: cdp.evaluate(
+                    "document.getElementById('panel')?.open === true && document.querySelectorAll('#panel .keyComboGrid button').length > 0",
+                    session_id,
+                ),
+                "Timed out opening Keys panel",
+            )
+            combos = cdp.evaluate(
+                "[...document.querySelectorAll('#panel .keyComboGrid button')].map((b) => b.textContent)", session_id
+            )
+            if "Ctrl+Alt+Del" not in combos or "Alt+Tab" not in combos:
+                raise RuntimeError(f"Keys panel missing expected combos: {combos!r}")
+            cdp.evaluate("document.getElementById('keysButton').click()", session_id)
 
             # 3) External 1920x1080 display fullscreen (already matched)
             cdp.evaluate(

@@ -30,6 +30,8 @@ struct Snapshot {
     std::wstring name, networkError, url;
     int displays = 0, connections = 0;
     bool reachable = false, login = false, remoteUnlock = false, writeFailed = false;
+    bool passwordRequired = false, passwordAlways = false;
+    std::wstring lanSubnets;
     bool hasVirtualDisplay = false, vddDriverInstalled = false;
     std::string virtualDisplayId;
     bool directEnabled = false;
@@ -168,6 +170,9 @@ inline Snapshot fetch(std::optional<bool> setting) {
     });
     s.login = status.boolean("launchAtLogin", false);
     s.remoteUnlock = status.boolean("remoteUnlock", s.remoteUnlock);
+    s.passwordRequired = status.boolean("passwordRequired", false);
+    s.passwordAlways = status.boolean("passwordAlways", false);
+    s.lanSubnets = wide(status.str("lanSubnets"));
     if (auto d = status["direct"]; d.isObject()) {
         s.directEnabled = d.boolean("enabled", false);
         s.directPort = d.i32("port", 7444);
@@ -201,6 +206,38 @@ inline bool postSettings(const std::string &payload) {
     if (!conn)
         return false;
     return static_cast<bool>(request(conn.get(), L"/api/settings", payload));
+}
+// Posts to /api/settings; returns "" on success, otherwise the host's error message.
+inline std::string postSettingsDetailed(const std::string &payload) {
+    Internet http(WinHttpOpen(L"TailRemote", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0),
+                  WinHttpCloseHandle);
+    if (!http) return "TailRemote host is not running.";
+    WinHttpSetTimeouts(http.get(), 2000, 2000, 4000, 8000);
+    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", apiPort(), 0), WinHttpCloseHandle);
+    if (!conn) return "TailRemote host is not running.";
+    Internet req(WinHttpOpenRequest(conn.get(), L"POST", L"/api/settings", nullptr, WINHTTP_NO_REFERER,
+                                    WINHTTP_DEFAULT_ACCEPT_TYPES, 0),
+                 WinHttpCloseHandle);
+    DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    if (!req || !WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof redirects) ||
+        !WinHttpSendRequest(req.get(), jsonHeaders().c_str(), -1, const_cast<char *>(payload.data()),
+                            DWORD(payload.size()), DWORD(payload.size()), 0) ||
+        !WinHttpReceiveResponse(req.get(), nullptr))
+        return "TailRemote host did not respond.";
+    DWORD status = 0, size = sizeof status;
+    WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &status, &size,
+                        nullptr);
+    if (status == 200) return {};
+    std::string body;
+    char buffer[2048];
+    DWORD count = 0;
+    while (WinHttpReadData(req.get(), buffer, sizeof buffer, &count) && count) {
+        body.append(buffer, count);
+        if (body.size() > 16384) break;
+    }
+    auto doc = tv::JsonDoc::parse(body);
+    std::string err = doc.isObject() ? doc.root().str("error") : std::string();
+    return err.empty() ? "Could not save the setting." : err;
 }
 inline std::optional<std::wstring> createVirtualDisplay(int width = 1920, int height = 1080, bool hiDPI = false) {
     Internet http(WinHttpOpen(L"TailRemote", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0),

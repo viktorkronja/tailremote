@@ -143,6 +143,7 @@ export let showConnection;
 export let clearSlowConnect;
 export let startSlowConnectDiag;
 export let showAuth;
+let authKind = 'token';
 export let setTouchCursorShape;
 export let resetRemoteCursor;
 
@@ -526,8 +527,12 @@ export function initOverlay({
     }, 4000);
   };
 
-  showAuth = (message = '') => {
-    showConnection(t('conn.authPrompt'), true);
+  showAuth = (message = '', code = '') => {
+    authKind = code === 'password-required' ? 'password' : 'token';
+    const isPassword = authKind === 'password';
+    showConnection(isPassword ? t('conn.passwordPrompt') : t('conn.authPrompt'), true);
+    $('authToken').placeholder = isPassword ? t('conn.passwordPlaceholder') : t('conn.authPlaceholder');
+    $('authToken').setAttribute('aria-label', $('authToken').placeholder);
     $('reconnect').hidden = true;
     $('authForm').hidden = false;
     $('authError').textContent = message;
@@ -557,17 +562,21 @@ export function initOverlay({
 
   $('authForm').onsubmit = async (event) => {
     event.preventDefault();
-    const token = $('authToken').value.trim();
+    const isPassword = authKind === 'password';
+    const raw = $('authToken').value;
+    const token = isPassword ? raw : raw.trim();
     if (!token) return;
     $('authSubmit').disabled = true;
     $('authError').hidden = true;
     try {
-      await api('/api/auth', 'POST', { token });
+      if (isPassword) await api('/api/password', 'POST', { password: token });
+      else await api('/api/auth', 'POST', { token });
       $('authToken').value = '';
       showConnection(t('conn.connecting'));
       await load();
     } catch (error) {
-      showAuth(error.message || t('conn.badToken'));
+      // A wrong password keeps the password prompt; any other auth step the host asks for next wins.
+      showAuth(error.message || t('conn.badToken'), error.code || (isPassword ? 'password-required' : ''));
     }
   };
 

@@ -4,6 +4,25 @@ import { applyDomI18n, t } from './i18n.js';
 const size = (width, height) => width + ' × ' + height;
 let displayModeVersion = 0;
 
+// Native-resolution streaming: when on, the viewer asks the host to switch the streamed
+// monitor to the viewer's own screen resolution on connect (the host restores the original
+// mode once every session has ended).
+const AUTO_MATCH_KEY = 'tailremote.autoMatch';
+
+export function autoMatchEnabled() {
+  try {
+    return localStorage.getItem(AUTO_MATCH_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+export function setAutoMatchEnabled(enabled) {
+  try {
+    localStorage.setItem(AUTO_MATCH_KEY, enabled ? '1' : '0');
+  } catch {}
+}
+
 export function getDisplayModeVersion() {
   return displayModeVersion;
 }

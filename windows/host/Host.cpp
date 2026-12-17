@@ -1,6 +1,8 @@
 #include <winsock2.h>
 #include "Host.h"
 #include "HostInternal.h"
+#include "AccessPassword.h"
+#include "LanDiscovery.h"
 #include "DisplayModes.h"
 #include "Firewall.h"
 #include "Service.h"
@@ -120,6 +122,11 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     };
     auto restoreModes = [&] {
         bool complete=true;
+        if (host_detail::temporaryVirtualDisplay) {
+            std::string vErr;
+            if (vdd::removeVirtualDisplay(vErr)) host_detail::temporaryVirtualDisplay = false;
+            else complete=false;
+        }
         for (auto& d : available()) if (!modes::restore(d)) complete=false;
         return complete;
     };
@@ -277,11 +284,27 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             res.set_header("X-Discovery-Complete", complete ? "1" : "0");
             reply(res, outDoc);
         };
-        if (!online) return writePeers({}, true);
+        uint16_t directPort = DirectConfig::kDefaultPort;
+        {std::lock_guard lock(mutex); directPort = directCfg.port;}
+        // TailRemote PCs found on the subnets set in LAN / VPN, unless already listed via Tailscale.
+        auto withLanPeers = [directPort](std::vector<TailnetPeer> list) {
+            auto sameName = [](const std::string& a, const std::string& b) {
+                return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+                    return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+                });
+            };
+            for (auto& lanPeer : lan::discover(directPort)) {
+                const bool listed = std::any_of(list.begin(), list.end(),
+                                                [&](const TailnetPeer& p) { return sameName(p.name, lanPeer.name); });
+                if (!listed) list.push_back(std::move(lanPeer));
+            }
+            return list;
+        };
+        if (!online) return writePeers(withLanPeers({}), true);
 
         const bool progressive = r.has_param("progressive") && r.get_param_value("progressive") == "1";
         if (!progressive) {
-            auto found = availableDesktops(peers);
+            auto found = withLanPeers(availableDesktops(peers));
             return writePeers(found, true);
         }
 
@@ -302,12 +325,13 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 progDisc.running = true;
                 progDisc.finished = false;
                 progDisc.partial.clear();
-                progDisc.worker = std::thread([&progDisc, peers = std::move(peers)]() {
+                progDisc.worker = std::thread([&progDisc, withLanPeers, peers = std::move(peers)]() {
                     auto finalList = availableDesktops(peers, [&](const std::vector<TailnetPeer>& partial) {
                         std::lock_guard lk(progDisc.mu);
                         progDisc.partial = partial;
                         progDisc.cv.notify_all();
                     });
+                    finalList = withLanPeers(std::move(finalList));
                     std::lock_guard lk(progDisc.mu);
                     progDisc.partial = std::move(finalList);
                     progDisc.running = false;
@@ -436,10 +460,19 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                         }
                     }
                     hasSessions = !sessions.empty();
+                    {
+                        std::vector<std::string> liveTokens;
+                        for (const auto& [k, active] : sessions)
+                            if (!active.pwToken.empty()) liveTokens.push_back(active.pwToken);
+                        access::sweep(liveTokens);
+                    }
                     if (restorePending && sessions.empty()) {
                         auto now=Clock::now();
                         if (!idleSince) idleSince=now;
-                        if (now-*idleSince >= std::chrono::seconds(3)) {
+                        // A temporary virtual display gets longer, so a viewer that's still connecting
+                        // (or reloading) doesn't lose it.
+                        const auto grace = std::chrono::seconds(host_detail::temporaryVirtualDisplay ? 15 : 3);
+                        if (now-*idleSince >= grace) {
                             restorePending=!restoreModes();
                             idleSince=now;
                         }

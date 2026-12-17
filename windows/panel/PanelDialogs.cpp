@@ -222,6 +222,319 @@ void openPortPopover() {
                                          x, y, w, h, mainWindow, nullptr, GetModuleHandleW(nullptr), nullptr);
 }
 
+// --- Access Password & LAN Subnets Popover ---
+// One small popover handles every password action (set, change, turn off, "always require")
+// and the LAN / VPN subnet list. Everything that touches an existing password asks for it.
+
+namespace {
+using tv::i18n::Key;
+
+bool popoverHasSecondField() { return dialogs.pwMode == PopoverMode::Change; }
+bool popoverIsPassword() { return dialogs.pwMode != PopoverMode::Subnets; }
+int popoverWidthDip() { return dialogs.pwMode == PopoverMode::Subnets ? 340 : 288; }
+int popoverRows() { return popoverHasSecondField() ? 2 : 1; }
+
+std::wstring popoverTitle() {
+    switch (dialogs.pwMode) {
+    case PopoverMode::Set: return T(Key::PasswordPopoverTitle);
+    case PopoverMode::Change: return T(Key::PasswordChangeTitle);
+    case PopoverMode::Remove: return T(Key::PasswordRemoveTitle);
+    case PopoverMode::Always: return T(model.passwordAlways ? Key::PasswordAlwaysOffTitle : Key::PasswordAlwaysOnTitle);
+    case PopoverMode::Subnets: return T(Key::SubnetsTitle);
+    }
+    return {};
+}
+std::wstring popoverHint() {
+    switch (dialogs.pwMode) {
+    case PopoverMode::Set: return T(Key::PasswordPopoverHint);
+    case PopoverMode::Change: return T(Key::PasswordChangeHint);
+    case PopoverMode::Remove: return T(Key::PasswordConfirmHint);
+    case PopoverMode::Always: return T(Key::PasswordAlwaysHint);
+    case PopoverMode::Subnets: return T(Key::SubnetsHint);
+    }
+    return {};
+}
+std::wstring popoverButton() {
+    switch (dialogs.pwMode) {
+    case PopoverMode::Set: return T(Key::PasswordSetBtn);
+    case PopoverMode::Change: return T(Key::BtnChange);
+    case PopoverMode::Remove: return T(Key::BtnTurnOff);
+    case PopoverMode::Always: return T(model.passwordAlways ? Key::BtnTurnOff : Key::BtnTurnOn);
+    case PopoverMode::Subnets: return T(Key::BtnSave);
+    }
+    return {};
+}
+
+void paintPasswordPopover(HWND w) {
+    ensureD2D();
+    PAINTSTRUCT ps{};
+    HDC dc = BeginPaint(w, &ps);
+    RECT cr{};
+    GetClientRect(w, &cr);
+    int cw = std::max(1L, cr.right), ch = std::max(1L, cr.bottom);
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateCompatibleBitmap(dc, cw, ch);
+    auto oldBmp = SelectObject(mem, bmp);
+
+    if (theme.d2dRT) {
+        RECT lr{0, 0, cw, ch};
+        theme.d2dRT->BindDC(mem, &lr);
+        theme.d2dRT->BeginDraw();
+        theme.d2dRT->SetTransform(D2D1::Matrix3x2F::Identity());
+        theme.d2dRT->Clear(d2dColor(theme.card));
+
+        float pad = pxf(14.0f);
+        drawText(popoverTitle(), theme.fmtSemiBold.Get(), pad, pxf(12.0f), float(cw) - pad * 2.0f, pxf(18.0f),
+                 theme.ink);
+        const float fieldW = pxf(float(popoverWidthDip() - 112));
+        for (int row = 0; row < popoverRows(); ++row)
+            fillRoundRect(pad, pxf(36.0f + 34.0f * row), fieldW, pxf(28.0f), pxf(7.0f), theme.bg, theme.line, 1.0f,
+                          1.0f);
+
+        std::wstring hint = dialogs.pwHintText.empty() ? popoverHint() : dialogs.pwHintText;
+        const float hintY = pxf(72.0f + 34.0f * (popoverRows() - 1));
+        if (theme.dwFactory && theme.fmtSmall) {
+            ComPtr<IDWriteTextLayout> layout;
+            if (SUCCEEDED(theme.dwFactory->CreateTextLayout(hint.c_str(), UINT32(hint.size()), theme.fmtSmall.Get(),
+                                                            float(cw) - pad * 2.0f, float(ch) - hintY, &layout))) {
+                layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                auto br = makeBrush(dialogs.pwHintError ? RGB(224, 68, 62) : theme.muted);
+                theme.d2dRT->DrawTextLayout(D2D1::Point2F(pad, hintY), layout.Get(), br.Get(),
+                                            D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+        theme.d2dRT->EndDraw();
+    }
+
+    BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    EndPaint(w, &ps);
+}
+
+void layoutPasswordControls(HWND w, int s) {
+    auto dpx = [s](int n) { return MulDiv(n, s * theme.textScale, 9600); };
+    auto mv = [&](HWND h, int x, int y, int cw, int ch) {
+        if (h) MoveWindow(h, dpx(x), dpx(y), dpx(cw), dpx(ch), TRUE);
+    };
+    HFONT nextFont = CreateFontW(-dpx(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY, DEFAULT_PITCH,
+                                 L"Segoe UI");
+    if (nextFont) {
+        for (HWND e : {dialogs.pwEdit, dialogs.pwEdit2})
+            if (e) SendMessageW(e, WM_SETFONT, (WPARAM)nextFont, TRUE);
+        if (dialogs.pwFont) DeleteObject(dialogs.pwFont);
+        dialogs.pwFont = nextFont;
+    }
+    const int fieldW = popoverWidthDip() - 112;
+    mv(dialogs.pwEdit, 21, 41, fieldW - 14, 18);
+    mv(dialogs.pwEdit2, 21, 75, fieldW - 14, 18);
+    mv(dialogs.pwApplyBtn, fieldW + 24, 36 + 34 * (popoverRows() - 1), 76, 28);
+    InvalidateRect(w, nullptr, TRUE);
+}
+
+void showPopoverError(const std::wstring &msg) {
+    dialogs.pwHintText = msg;
+    dialogs.pwHintError = true;
+    if (dialogs.pwWindow) InvalidateRect(dialogs.pwWindow, nullptr, FALSE);
+}
+
+void wipe(std::wstring &s) {
+    SecureZeroMemory(s.data(), s.size() * sizeof(wchar_t));
+    s.clear();
+}
+
+void submitPopover() {
+    if (dialogs.pwBusy || !dialogs.pwEdit) return;
+    std::wstring first = getText(dialogs.pwEdit);
+    std::wstring second = dialogs.pwEdit2 ? getText(dialogs.pwEdit2) : std::wstring();
+    auto doc = tv::MutJsonDoc::object();
+    auto root = doc.root();
+    const auto mode = dialogs.pwMode;
+    bool expectRequired = model.passwordRequired, expectAlways = model.passwordAlways;
+    switch (mode) {
+    case PopoverMode::Set:
+        if (first.size() < 4) { wipe(first); return showPopoverError(T(Key::PasswordTooShort)); }
+        root.set("accessPassword", tv::i18n::toUtf8(first));
+        expectRequired = true;
+        break;
+    case PopoverMode::Change:
+        if (first.empty()) { wipe(first); wipe(second); return showPopoverError(T(Key::PasswordConfirmHint)); }
+        if (second.size() < 4) { wipe(first); wipe(second); return showPopoverError(T(Key::PasswordTooShort)); }
+        root.set("currentPassword", tv::i18n::toUtf8(first)).set("accessPassword", tv::i18n::toUtf8(second));
+        break;
+    case PopoverMode::Remove:
+        if (first.empty()) { wipe(first); return showPopoverError(T(Key::PasswordConfirmHint)); }
+        root.set("currentPassword", tv::i18n::toUtf8(first)).set("accessPassword", "");
+        expectRequired = expectAlways = false;
+        break;
+    case PopoverMode::Always:
+        if (first.empty()) { wipe(first); return showPopoverError(T(Key::PasswordConfirmHint)); }
+        root.set("currentPassword", tv::i18n::toUtf8(first)).set("accessPasswordAlways", !model.passwordAlways);
+        expectAlways = !model.passwordAlways;
+        break;
+    case PopoverMode::Subnets:
+        root.set("lanSubnets", tv::i18n::toUtf8(first));
+        break;
+    }
+    wipe(first);
+    wipe(second);
+    std::string payload = doc.dump();
+    dialogs.pwBusy = true;
+    dialogs.pwHintText.clear();
+    dialogs.pwHintError = false;
+    if (dialogs.pwApplyBtn) EnableWindow(dialogs.pwApplyBtn, FALSE);
+    InvalidateRect(dialogs.pwWindow, nullptr, FALSE);
+    HWND owner = mainWindow;
+    std::thread([owner, mode, expectRequired, expectAlways, payload = std::move(payload)]() mutable {
+        auto result = std::make_unique<PopoverResult>();
+        result->mode = mode;
+        result->passwordRequired = expectRequired;
+        result->passwordAlways = expectAlways;
+        result->error = postSettingsDetailed(payload);
+        SecureZeroMemory(payload.data(), payload.size());
+        if (PostMessageW(owner, passwordDone, 0, LPARAM(result.get()))) result.release();
+    }).detach();
+}
+
+LRESULT CALLBACK pwEditProc(HWND h, UINT msg, WPARAM a, LPARAM b, UINT_PTR, DWORD_PTR) {
+    if (msg == WM_KEYDOWN && a == VK_RETURN) {
+        if (h == dialogs.pwEdit && dialogs.pwEdit2) SetFocus(dialogs.pwEdit2);
+        else submitPopover();
+        return 0;
+    }
+    if (msg == WM_KEYDOWN && a == VK_ESCAPE) {
+        if (dialogs.pwWindow) DestroyWindow(dialogs.pwWindow);
+        return 0;
+    }
+    if (msg == WM_CHAR && (a == L'\r' || a == 27)) return 0;
+    return DefSubclassProc(h, msg, a, b);
+}
+
+HWND makePopoverEdit(HWND parent, int id, bool password, const std::wstring &cue, const std::wstring &text) {
+    DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | (password ? ES_PASSWORD : 0);
+    HWND e = CreateWindowExW(0, L"EDIT", text.c_str(), style, 0, 0, 1, 1, parent, (HMENU)(INT_PTR)id,
+                             GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(e, EM_LIMITTEXT, password ? 256 : 1024, 0);
+    if (!cue.empty()) SendMessageW(e, EM_SETCUEBANNER, TRUE, (LPARAM)cue.c_str());
+    SetWindowSubclass(e, pwEditProc, 1, 0);
+    return e;
+}
+} // namespace
+
+void finishPopover(const PopoverResult &result) {
+    dialogs.pwBusy = false;
+    if (result.error.empty()) {
+        if (result.mode != PopoverMode::Subnets) {
+            model.passwordRequired = result.passwordRequired;
+            model.passwordAlways = result.passwordAlways;
+        }
+        if (dialogs.pwWindow) DestroyWindow(dialogs.pwWindow);
+        return;
+    }
+    const std::wstring msg = tv::i18n::toWide(result.error);
+    if (dialogs.pwWindow && dialogs.pwMode == result.mode) {
+        if (dialogs.pwApplyBtn) EnableWindow(dialogs.pwApplyBtn, TRUE);
+        showPopoverError(msg);
+        if (dialogs.pwEdit) {
+            SetWindowTextW(dialogs.pwEdit, L"");
+            SetFocus(dialogs.pwEdit);
+        }
+    } else {
+        MessageBoxW(mainWindow, msg.c_str(), T(Key::AppTitle).c_str(), MB_ICONWARNING);
+    }
+}
+
+LRESULT CALLBACK pwProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
+    switch (msg) {
+    case WM_CREATE: {
+        applyPopoverDwmStyle(w);
+        const auto mode = dialogs.pwMode;
+        if (mode == PopoverMode::Subnets) {
+            dialogs.pwEdit = makePopoverEdit(w, PwEdit, false, L"192.168.0.0/24", model.lanSubnets);
+        } else {
+            const bool needsCurrent = mode != PopoverMode::Set;
+            dialogs.pwEdit = makePopoverEdit(w, PwEdit, true,
+                                             T(needsCurrent ? Key::PasswordCurrentCue : Key::PasswordNewCue), L"");
+            if (mode == PopoverMode::Change)
+                dialogs.pwEdit2 = makePopoverEdit(w, PwEdit2, true, T(Key::PasswordNewCue), L"");
+        }
+        dialogs.pwApplyBtn = CreateWindowExW(0, L"BUTTON", popoverButton().c_str(),
+                                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 1, 1, w,
+                                             (HMENU)(INT_PTR)PwApply, GetModuleHandleW(nullptr), nullptr);
+        SetWindowSubclass(dialogs.pwApplyBtn, hoverProc, 1, 0);
+        layoutPasswordControls(w, GetDpiForWindow(w));
+        SetFocus(dialogs.pwEdit);
+        if (mode == PopoverMode::Subnets) SendMessageW(dialogs.pwEdit, EM_SETSEL, 0, -1);
+        return 0;
+    }
+    case WM_DPICHANGED: {
+        auto r = reinterpret_cast<const RECT *>(b);
+        SetWindowPos(w, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER);
+        layoutPasswordControls(w, HIWORD(a));
+        return 0;
+    }
+    case WM_CTLCOLOREDIT: {
+        SetBkColor((HDC)a, theme.bg);
+        SetTextColor((HDC)a, theme.ink);
+        return (LRESULT)theme.surfaceBrush;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+        paintPasswordPopover(w);
+        return 0;
+    case WM_DRAWITEM:
+        drawPrimaryPopoverButton(*(DRAWITEMSTRUCT *)b);
+        return TRUE;
+    case WM_ACTIVATE:
+        if (LOWORD(a) == WA_INACTIVE && !dialogs.pwBusy) {
+            DestroyWindow(w);
+            return 0;
+        }
+        break;
+    case WM_COMMAND:
+        if (LOWORD(a) == PwApply && HIWORD(a) == BN_CLICKED) {
+            submitPopover();
+            return 0;
+        }
+        break;
+    case WM_DESTROY:
+        for (HWND e : {dialogs.pwEdit, dialogs.pwEdit2})
+            if (e) RemoveWindowSubclass(e, pwEditProc, 1);
+        if (dialogs.pwFont) { DeleteObject(dialogs.pwFont); dialogs.pwFont = nullptr; }
+        dialogs.pwEdit = nullptr;
+        dialogs.pwEdit2 = nullptr;
+        dialogs.pwApplyBtn = nullptr;
+        dialogs.pwWindow = nullptr;
+        return 0;
+    }
+    return DefWindowProcW(w, msg, a, b);
+}
+
+void openPasswordPopover(PopoverMode mode, int anchorId) {
+    if (dialogs.pwWindow) {
+        DestroyWindow(dialogs.pwWindow);
+        if (dialogs.pwMode == mode) return;
+    }
+    if (dialogs.pwBusy) return;
+    dialogs.pwMode = mode;
+    dialogs.pwHintText.clear();
+    dialogs.pwHintError = false;
+    RECT pr = controlScreenRect(anchorId);
+    MONITORINFO mi{sizeof mi};
+    GetMonitorInfoW(MonitorFromWindow(mainWindow, MONITOR_DEFAULTTONEAREST), &mi);
+    int w = px(popoverWidthDip()), h = px(124 + 34 * (popoverRows() - 1) + (mode == PopoverMode::Subnets ? 18 : 0));
+    int x = std::clamp<int>(pr.left, mi.rcWork.left + 6, mi.rcWork.right - w - 6);
+    int y = mode == PopoverMode::Subnets ? pr.bottom + px(6) : pr.top - h - px(6);
+    if (y < mi.rcWork.top + 6 || y + h > mi.rcWork.bottom - 6)
+        y = mode == PopoverMode::Subnets ? std::max<int>(mi.rcWork.top + 6, pr.top - h - px(6))
+                                         : std::min<int>(mi.rcWork.bottom - h - 6, pr.bottom + px(6));
+    dialogs.pwWindow = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, pwClass, L"", WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
+                                       x, y, w, h, mainWindow, nullptr, GetModuleHandleW(nullptr), nullptr);
+}
+
 // --- Virtual Display Driver Install Dialog ---
 
 namespace {

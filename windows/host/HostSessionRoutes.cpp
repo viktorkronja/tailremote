@@ -1,5 +1,6 @@
 #include "transfer/DropTargetProbe.h"
 #include "HostInternal.h"
+#include "AccessPassword.h"
 #include "Service.h"
 #include "WinFs.h"
 #include <objbase.h>
@@ -155,7 +156,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
                 rejectStatus = 401;
                 rejectMsg = "Authentication required.";
             } else {
-                sessions.emplace(key, Active{owner, targetDisplay.id, ip, isDirect, session});
+                // "Always require password": this login now belongs to this session only.
+                auto pwToken = access::sessionToken(r.get_header_value("Cookie"));
+                access::bindSession(pwToken);
+                sessions.emplace(key, Active{owner, targetDisplay.id, ip, isDirect, session, std::move(pwToken)});
                 idleSince.reset();
             }
         }
@@ -240,7 +244,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
                     }
                 }
             }
-            if (r.method == "DELETE") sessions.erase(i);
+            if (r.method == "DELETE") {
+                access::revoke(i->second.pwToken);
+                sessions.erase(i);
+            }
         }
         if (r.method == "DELETE") return replyEmpty(res);
         if (r.method == "POST" && r.path.ends_with("/stream")) {
